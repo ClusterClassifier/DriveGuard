@@ -1,0 +1,8 @@
+RPi.GPIO
+spidev
+pyserial
+pynmea2
+opencv-python
+numpy
+mpu6050-raspberrypi
+pyttsx3
