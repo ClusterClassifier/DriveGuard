@@ -296,6 +296,7 @@ def gps_reader_thread():
         logging.warning("No GPS serial available")
         return
     logging.info("GPS thread started")
+    closed_since = None
     while running_event.is_set():
         try:
             raw = gps_ser.readline()
@@ -555,65 +556,26 @@ def camera_worker_thread():
                     time.sleep(0.1)
                     continue
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                ear = 1.0
-
-                if haar_face_cascade is not None:
+                eyes_closed = False
+                if haar_face_cascade is not None and haar_eye_cascade is not None:
                     faces = haar_face_cascade.detectMultiScale(
                         gray, scaleFactor=1.1, minNeighbors=5, minSize=(80, 80)
                     )
                     if len(faces) > 0:
-                        faces = sorted(faces, key=lambda r: r[2] * r[3], reverse=True)
-                        x, y, w, h = faces[0]
-                        roi_gray = gray[y : y + h, x : x + w]
-                        if haar_eye_cascade is not None:
-                            eyes = haar_eye_cascade.detectMultiScale(
-                                roi_gray,
-                                scaleFactor=1.1,
-                                minNeighbors=5,
-                                minSize=(20, 10),
-                            )
-                            ear_vals = [
-                                eye_aspect_ratio_from_bbox((ex, ey, ew, eh))
-                                for (ex, ey, ew, eh) in eyes[:2]
-                            ]
-                            if ear_vals:
-                                ear = float(np.mean(ear_vals))
-
-                ear_history.append(ear)
-                if len(ear_history) > EAR_HISTORY_LEN:
-                    ear_history = ear_history[-EAR_HISTORY_LEN:]
-                smooth_ear = float(np.mean(ear_history)) if ear_history else 1.0
-
-                if smooth_ear < EAR_THRESHOLD:
-                    frame_counter += 1
+                        x, y, w, h = max(faces, key=lambda r: r[2] * r[3])
+                        upper_face = gray[y : y + int(h * 0.6), x : x + w]
+                        eyes = haar_eye_cascade.detectMultiScale(
+                            upper_face, scaleFactor=1.1, minNeighbors=5, minSize=(20, 20)
+                        )
+                        eyes_closed = len(eyes) == 0
+                
+                if eyes_closed:
+                    closed_since = closed_since or time.time()
                 else:
-                    frame_counter = 0
-
-                if frame_counter >= EAR_CONSEC_FRAMES:
-                    with drowsy_event_lock:
-                        drowsy_flag = True
-                    now = time.time()
-                    if now - last_drowsy_alert >= CONFIG["alert_cooldowns"].get(
-                        "drowsy", 30
-                    ):
-                        last_drowsy_alert = now
-                        logging.info("Drowsiness detected")
-                        tts_speak("Wake up! Drowsiness detected!")
-                        img_path = save_snapshot(frame, prefix="drowsy")
-                        lat, lon = get_current_gps()
-                        log_event(
-                            "Drowsiness Detected",
-                            lat if lat else "N/A",
-                            lon if lon else "N/A",
-                            f"Image={img_path}",
-                        )
-                        body = (
-                            f"Drowsiness detected!\n"
-                            f"Location: {get_location_link()}\n"
-                            f"Photo: {img_path}"
-                        )
-                        for num in CONFIG["phone_numbers"]:
-                            sms_queue.put((num, body))
+                    closed_since = None
+                
+                with drowsy_event_lock:
+                    drowsy_flag = closed_since is not None and time.time() - closed_since >= 2.0
                 time.sleep(0.02)
             except Exception:
                 logging.exception("Camera frame error")
